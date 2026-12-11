@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101418">
+  <title>Sammlung</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="message" role="status" hidden></div>
+  <main class="page">
+    <p><a href="/" data-t="back"></a></p>
+    <h1 data-t="rooms_title"></h1>
+    <p class="sub" data-t="rooms_info"></p>
+    <form class="card" id="add">
+      <div class="two">
+        <div><label for="code" id="t_label_location"></label><input type="text" id="code" autocomplete="off" autocapitalize="characters" required></div>
+        <div><label for="newRoom" id="t_label_room"></label><input type="text" id="newRoom" autocomplete="off" list="rooms" required></div>
+      </div>
+      <button class="primary wide" data-t="add_place"></button>
+    </form>
+    <div id="places"></div>
+    <datalist id="rooms"></datalist>
+    <select id="langSelect" aria-label="Language" hidden></select>
+  </main>
+  <script type="module" src="raeume.js"></script>
+</body>
+</html>

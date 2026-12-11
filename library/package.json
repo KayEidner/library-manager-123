@@ -1,0 +1,19 @@
+{
+  "name": "library-shared",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "db:local": "wrangler d1 migrations apply library-shared --local",
+    "dev": "wrangler dev --local --ip 127.0.0.1",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

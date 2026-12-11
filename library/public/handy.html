@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101418">
+  <title>Sammlung</title>
+  <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="phone">
+  <div id="message" role="status" hidden></div>
+  <div class="page" id="list">
+    <div class="phone-top"><input type="search" id="q" enterkeyhint="search" autocomplete="off"><details id="menu">
+      <summary aria-label="Menü">☰</summary>
+      <div class="menu-list">
+          <select id="langSelect" aria-label="Language"></select>
+          <a href="/?view=scanner" id="toScanner" data-t="scanner_view"></a>
+          <label for="startView" data-t="start_label"></label>
+          <select id="startView"><option value="scanner" data-t="start_scanner"></option><option value="phone" data-t="start_phone"></option></select>
+          <a href="/raeume.html" data-t="rooms_title"></a>
+          <button type="button" id="t_btn_json_export"></button>
+          <a href="/import.html" data-t="btn_json_import"></a>
+          <button type="button" id="t_btn_csv_export"></button>
+      </div></details></div>
+    <div class="chips" id="category"></div>
+    <details id="filterBox"><summary data-t="filter"></summary><div class="filters">
+      <select id="room"></select><select id="location"></select><select id="shelf"></select><select id="genre"></select><select id="status"></select><select id="kind"></select><select id="series"></select><select id="completed"><option value=""></option><option value="1"></option><option value="0"></option></select>
+    </div></details>
+    <div class="sort-row">
+      <select id="sort" data-label="sort_by"><option value="title" data-t="sort_title"></option><option value="author" data-t="sort_author"></option><option value="year" data-t="sort_year"></option><option value="series" data-t="sort_series"></option><option value="place" data-t="sort_place"></option><option value="rating" data-t="sort_rating"></option><option value="newest" data-t="sort_newest"></option></select>
+      <button type="button" id="dir"></button>
+    </div>
+    <div class="found"><h2 id="count" role="status"></h2><button type="button" id="reset" data-t="reset" hidden></button></div>
+    <div class="book-grid" id="grid"></div>
+    <button type="button" id="more" class="wide" data-t="load_more" hidden></button>
+  </div>
+  <div class="page" id="detail" hidden></div>
+  <script type="module" src="handy.js"></script>
+</body>
+</html>

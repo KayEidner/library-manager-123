@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sammlung</title>
+  <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta name="theme-color" content="#101418">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" href="vendor/cropper.min.css">
+  <script src="vendor/cropper.min.js" defer></script>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div id="lightbox" class="overlay"><img id="lightboxImg" alt=""></div>
+
+<div id="cropModal" class="overlay">
+  <h2 data-t="crop_title"></h2>
+  <div class="crop-container"><img id="cropTarget" alt=""></div>
+  <div class="two">
+    <button type="button" id="cropCancel" data-t="cancel"></button>
+    <button type="button" id="cropApply" class="primary" data-t="crop_apply"></button>
+  </div>
+</div>
+
+<div id="deviceChooser" class="page" hidden>
+  <div class="card">
+    <h2 data-t="device_question"></h2>
+    <button type="button" id="choosePhone" class="primary wide" data-t="device_phone"></button>
+    <button type="button" id="chooseScanner" class="wide" data-t="device_scanner"></button>
+  </div>
+</div>
+
+<div id="message" role="status" hidden></div>
+
+<div id="app" hidden>
+  <header>
+    <div class="bar">
+      <div class="modes">
+        <button type="button" id="btnModeView" data-t="mode_view"></button>
+        <button type="button" id="btnModeEdit" data-t="mode_edit"></button>
+      </div>
+      <details id="menu">
+        <summary aria-label="Menü">☰</summary>
+        <div class="menu-list">
+          <select id="langSelect" aria-label="Language"></select>
+          <a href="/handy.html" id="toPhone" data-t="phone_view"></a>
+          <label for="startView" data-t="start_label"></label>
+          <select id="startView"><option value="scanner" data-t="start_scanner"></option><option value="phone" data-t="start_phone"></option></select>
+          <button type="button" id="btnKeys">🔑 API</button>
+          <a href="/raeume.html" data-t="rooms_title"></a>
+          <button type="button" id="t_btn_json_export"></button>
+          <button type="button" id="t_btn_json_import"></button>
+          <button type="button" id="t_btn_csv_export"></button>
+        </div>
+      </details>
+    </div>
+    <form id="scanForm" class="joined" autocomplete="off">
+      <input type="search" id="quickScan" inputmode="none" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="button" id="keyboard" aria-label="⌨" aria-pressed="false">⌨️</button>
+    </form>
+  </header>
+
+  <main class="page">
+    <section class="card" id="apiSettingsModal" hidden>
+      <div class="head"><h2 id="t_modal_title"></h2><button type="button" id="keysClose" aria-label="✕">✕</button></div>
+      <p class="sub" data-t="keys_info"></p>
+      <label for="tmdbKeyInput" data-t="label_tmdb_key"></label><input type="password" autocomplete="off" id="tmdbKeyInput">
+      <label for="omdbKeyInput" id="t_label_omdb_key"></label><input type="password" autocomplete="off" id="omdbKeyInput">
+      <label for="igdbClientIdInput">IGDB Client-ID:</label><input type="password" autocomplete="off" id="igdbClientIdInput">
+      <label for="igdbTokenInput">IGDB Token:</label><input type="password" autocomplete="off" id="igdbTokenInput">
+      <button type="button" class="primary wide" id="t_btn_save_settings"></button>
+    </section>
+
+    <!-- Look things up: the list -->
+    <section id="listScreen">
+      <input type="search" id="search" enterkeyhint="search" autocomplete="off">
+      <div class="head"><h2 id="inventory"><span id="count">0</span> <span data-t="text_objects"></span></h2><button type="button" id="showAll" hidden></button></div>
+      <ul id="itemList"></ul>
+      <button type="button" class="wide" id="loadMore" data-t="load_more" hidden></button>
+    </section>
+
+    <!-- One entry -->
+    <section id="viewItemCard" hidden>
+      <button type="button" class="plain" id="viewBack" data-t="back"></button>
+      <div class="card">
+        <div class="entry">
+          <button type="button" class="cover" id="viewImageButton" hidden><img id="viewImage" alt=""></button>
+          <div>
+            <h1 id="viewTitle"></h1>
+            <div id="viewSubtitle" class="sub"></div>
+            <div id="viewLocation" class="place"></div>
+            <div id="viewStatus"></div>
+          </div>
+        </div>
+        <div class="two">
+          <button type="button" class="primary" id="t_btn_edit_from_view"></button>
+          <button type="button" class="danger" id="viewDelete" data-t="btn_delete"></button>
+        </div>
+        <button type="button" id="viewNext" class="wide" data-t="next_figure" hidden></button>
+        <div id="viewPhotos"></div>
+        <dl id="viewDetails"></dl>
+      </div>
+    </section>
+
+    <!-- Add or change an entry -->
+    <section id="mainFormCard" hidden>
+      <div class="card">
+        <h2 id="formTitle"></h2>
+        <div class="chips" id="categoryChips"></div>
+        <select id="category" hidden>
+          <option value="Buch"></option><option value="Spiel"></option><option value="Film"></option><option value="Volkskunst"></option><option value="Sonstiges"></option>
+        </select>
+
+        <div id="apiSearchBlock">
+          <label id="codeLabel" for="codeField"></label>
+          <div class="joined">
+            <input type="search" inputmode="numeric" id="codeField" enterkeyhint="search" autocomplete="off">
+            <button type="button" id="apiBtn" class="primary"></button>
+          </div>
+          <a id="amazonLink" target="_blank" rel="noopener">🛒 Amazon</a>
+        </div>
+        <div id="hits" hidden></div>
+
+        <div class="photo-block">
+          <button type="button" id="previewButton" class="cover"><img id="preview" alt="" hidden><span id="previewEmpty">🖼️</span></button>
+          <div>
+            <div id="foundTitle" hidden></div>
+            <div id="photoInfo"></div>
+            <div class="two">
+              <button type="button" id="photoTake" data-t="photo_take"></button>
+              <button type="button" id="photoPick" data-t="photo_pick"></button>
+              <button type="button" id="photoWeb" data-t="photo_web"></button>
+              <button type="button" id="photoRemove" data-t="photo_remove" hidden></button>
+            </div>
+          </div>
+        </div>
+        <div id="moreBlock" hidden>
+          <div id="morePhotos"></div>
+          <div class="two"><button type="button" id="moreTake" data-t="more_take"></button><button type="button" id="morePick" data-t="more_pick"></button></div>
+        </div>
+        <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
+        <input type="file" id="galleryInput" accept="image/*" hidden>
+
+        <div class="field" data-cat="Volkskunst Film"><label for="kind" data-label="kind"></label><select id="kind" data-options="kind"></select></div>
+        <label for="title" data-label="title"></label>
+        <div class="joined">
+          <input type="text" id="title" autocomplete="off">
+          <button type="button" id="titleSearch" class="primary" aria-label="🔍" hidden>🔍</button>
+        </div>
+        <label for="author" data-label="author"></label><input type="text" id="author" autocomplete="off">
+        <div class="field" data-cat="Spiel"><label for="platform" data-label="platform"></label><input type="text" id="platform" autocomplete="off"></div>
+        <label class="check field" data-cat="Buch Spiel Film"><input type="checkbox" id="completed"> <span data-label="completed"></span></label>
+      </div>
+
+      <div class="card">
+        <label for="barcode" id="t_label_barcode"></label><input type="search" id="barcode" enterkeyhint="next" autocomplete="off" autocorrect="off">
+        <label for="room" id="t_label_room"></label><input type="text" id="room" autocomplete="off" list="rooms"><datalist id="rooms"></datalist>
+        <div id="roomHint" class="sub"></div>
+        <div class="two">
+          <div><label for="location" id="t_label_location"></label><input type="text" id="location" autocomplete="off"></div>
+          <div><label for="shelf" id="t_label_shelf"></label><input type="text" id="shelf" autocomplete="off"></div>
+        </div>
+        <label class="check"><input type="checkbox" id="keepLocation"> <span id="t_label_keep_location"></span></label>
+      </div>
+
+      <details class="card" id="moreDetails">
+        <summary><span id="t_h3_extended"></span> <span class="filled" data-count="subtitle publisher year edition genre tags pages format description series volume model era finish height limited coneSize lighting tiers melody completeness players ageRating seasons runtime"></span></summary>
+        <div class="field" data-cat="Buch Spiel Film Sonstiges"><label for="subtitle" data-label="subtitle"></label><input type="text" id="subtitle" autocomplete="off"></div>
+        <div class="two">
+          <div class="field" data-cat="Buch Volkskunst"><label for="series" data-label="series"></label><input type="text" id="series" autocomplete="off"></div>
+          <div class="field" data-cat="Buch Volkskunst"><label for="volume" data-label="volume"></label><input type="text" id="volume" autocomplete="off"></div>
+          <div class="field" data-cat="Volkskunst"><label for="model" data-label="model"></label><input type="text" id="model" autocomplete="off"></div>
+          <div class="field" data-cat="Volkskunst"><label for="era" data-label="era"></label><select id="era" data-options="era"></select></div>
+          <div class="field" data-cat="Buch Spiel Film Sonstiges"><label for="publisher" data-label="publisher"></label><input type="text" id="publisher" autocomplete="off"></div>
+          <div><label for="year" data-label="year"></label><input type="text" id="year" autocomplete="off"></div>
+          <div class="field" data-cat="Volkskunst"><label for="finish" data-label="finish"></label><select id="finish" data-options="finish"></select></div>
+          <div class="field" data-cat="Volkskunst"><label for="height" data-label="height"></label><input type="text" id="height" autocomplete="off" inputmode="decimal"></div>
+          <div class="field" data-cat="Volkskunst"><label for="limited" data-label="limited"></label><input type="text" id="limited" autocomplete="off"></div>
+          <div class="field" data-cat="Volkskunst" data-kind="Räuchermann"><label for="coneSize" data-label="coneSize"></label><select id="coneSize" data-options="coneSize"></select></div>
+          <div class="field" data-cat="Volkskunst" data-kind="Schwibbogen|Pyramide|Engel|Bergmann"><label for="lighting" data-label="lighting"></label><input type="text" id="lighting" autocomplete="off"></div>
+          <div class="field" data-cat="Volkskunst" data-kind="Pyramide"><label for="tiers" data-label="tiers"></label><input type="text" id="tiers" autocomplete="off" inputmode="numeric"></div>
+          <div class="field" data-cat="Volkskunst" data-kind="Spieldose"><label for="melody" data-label="melody"></label><input type="text" id="melody" autocomplete="off"></div>
+          <div class="field" data-cat="Buch Spiel Film Sonstiges"><label for="genre" data-label="genre"></label><input type="text" id="genre" autocomplete="off"></div>
+          <div class="field" data-cat="Spiel"><label for="completeness" data-label="completeness"></label><select id="completeness" data-options="completeness"></select></div>
+          <div class="field" data-cat="Spiel"><label for="players" data-label="players"></label><input type="text" id="players" autocomplete="off"></div>
+          <div class="field" data-cat="Spiel Film"><label for="ageRating" data-label="ageRating"></label><input type="text" id="ageRating" autocomplete="off"></div>
+          <div class="field" data-cat="Buch Spiel Film Sonstiges"><label for="format" data-label="format"></label><input type="text" id="format" autocomplete="off"></div>
+          <div class="field" data-cat="Film"><label for="runtime" data-label="runtime"></label><input type="text" id="runtime" autocomplete="off" inputmode="numeric"></div>
+          <div class="field" data-cat="Film" data-kind="Serie"><label for="seasons" data-label="seasons"></label><input type="text" id="seasons" autocomplete="off"></div>
+          <div><label for="tags" id="t_label_tags"></label><input type="text" id="tags" autocomplete="off"></div>
+          <div class="field" data-cat="Buch"><label for="edition" data-label="edition"></label><input type="text" id="edition" autocomplete="off"></div>
+          <div class="field" data-cat="Buch"><label for="pages" data-label="pages"></label><input type="text" id="pages" autocomplete="off" inputmode="numeric"></div>
+        </div>
+        <div id="languageBlock">
+          <label id="t_label_language"></label>
+          <div class="chips wrap">
+            <button type="button" class="lang-chip" data-val="de">🇩🇪 DE</button>
+            <button type="button" class="lang-chip" data-val="en">🇬🇧 EN</button>
+            <button type="button" class="lang-chip" data-val="fr">🇫🇷 FR</button>
+            <button type="button" class="lang-chip" data-val="es">🇪🇸 ES</button>
+            <button type="button" class="lang-chip" data-val="it">🇮🇹 IT</button>
+            <button type="button" class="lang-chip" data-val="ja">🇯🇵 JA</button>
+            <button type="button" class="lang-chip" data-val="zh">🇨🇳 ZH</button>
+            <button type="button" class="lang-chip" data-val="multi">🌍 Multi</button>
+          </div>
+        </div>
+        <label for="description" id="t_label_description"></label><textarea id="description" rows="4"></textarea>
+      </details>
+
+      <details class="card" id="localDetails">
+        <summary><span id="t_h3_local"></span> <span class="filled" data-count="estimatedValue notes loanedTo season seasonPlace originalBox certificate damage"></span></summary>
+        <div class="two">
+          <div><label for="status" id="t_label_status"></label>
+            <select id="status"><option value="Vorhanden" id="t_stat_owned"></option><option value="Verliehen" id="t_stat_loaned"></option><option value="Wunschliste" id="t_stat_wish"></option><option value="Aussortiert" id="t_stat_discarded"></option></select></div>
+          <div><label for="condition" id="t_label_condition"></label>
+            <select id="condition"><option value="Sehr gut / Wie neu" id="t_cond_new"></option><option value="Gut" id="t_cond_good"></option><option value="Altersbedingter Zustand" id="t_cond_age"></option><option value="Beschädigt / Unvollständig" id="t_cond_bad"></option></select></div>
+        </div>
+        <div class="two" id="loanBlock">
+          <div><label for="loanedTo" id="t_label_loaned_to"></label><input type="text" id="loanedTo" autocomplete="off"></div>
+          <div><label for="loanedDate" id="t_label_loaned_date"></label><input type="date" id="loanedDate"></div>
+        </div>
+        <div class="two">
+          <div class="field" data-cat="Volkskunst"><label for="season" data-label="season"></label><select id="season" data-options="season"></select></div>
+          <div class="field" data-cat="Volkskunst"><label for="seasonPlace" data-label="seasonPlace"></label><input type="text" id="seasonPlace" autocomplete="off"></div>
+        </div>
+        <label class="check field" data-cat="Volkskunst"><input type="checkbox" id="originalBox"> <span data-label="originalBox"></span></label>
+        <label class="check field" data-cat="Volkskunst"><input type="checkbox" id="certificate"> <span data-label="certificate"></span></label>
+        <div class="field" data-cat="Volkskunst"><label for="damage" data-label="damage"></label><input type="text" id="damage" autocomplete="off"></div>
+        <div class="two">
+          <div><label for="estimatedValue" id="t_label_value"></label><input type="text" inputmode="decimal" id="estimatedValue" autocomplete="off"></div>
+          <div><label id="t_label_rating"></label>
+            <div class="star-rating">
+              <button type="button" class="clear-rating" aria-label="✕">✕</button>
+              <input type="radio" id="star5" name="rating" value="5"><label for="star5">★</label>
+              <input type="radio" id="star4" name="rating" value="4"><label for="star4">★</label>
+              <input type="radio" id="star3" name="rating" value="3"><label for="star3">★</label>
+              <input type="radio" id="star2" name="rating" value="2"><label for="star2">★</label>
+              <input type="radio" id="star1" name="rating" value="1"><label for="star1">★</label>
+            </div></div>
+        </div>
+        <div class="field" data-cat="Volkskunst"><label for="valueDate" data-label="valueDate"></label><input type="date" id="valueDate" autocomplete="off"></div>
+        <label for="notes" id="t_label_notes"></label><textarea id="notes" rows="3"></textarea>
+      </details>
+
+      <details class="card" id="acquiredDetails">
+        <summary><span data-t="h3_acquired"></span> <span class="filled" data-count="acquiredFrom acquiredDate acquiredPrice"></span></summary>
+        <label for="acquiredFrom" data-label="acquiredFrom"></label><input type="text" id="acquiredFrom" autocomplete="off">
+        <div class="two">
+          <div><label for="acquiredDate" data-label="acquiredDate"></label><input type="date" id="acquiredDate"></div>
+          <div><label for="acquiredPrice" data-label="acquiredPrice"></label><input type="text" inputmode="decimal" id="acquiredPrice" autocomplete="off"></div>
+        </div>
+      </details>
+
+      <button type="button" id="saveNext" class="wide" data-t="save_next" hidden></button>
+      <div class="save-bar">
+        <button type="button" id="newEntry" data-t="cancel"></button>
+        <button type="button" id="saveBtn" class="primary"></button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+// The NEW shared library app. Separate from the live Worker "library-manager-123".
+{
+  "name": "library-shared",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "send_metrics": false,
+  // The login check must run before any page or file is served.
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "library-shared", "database_id": "6ae57ee8-9986-4798-aa62-e20640ed1fb8" }
+  ],
+  // Photos. KV stops at its free limit instead of charging.
+  "kv_namespaces": [{ "binding": "PHOTOS", "id": "dce9667f2795415b9bc15ac5ec7192e8" }],
+  "workers_dev": true,
+  "preview_urls": false,
+  // The Cloudflare Access login (not secret). Without these, every request is refused.
+  "vars": { "ACCESS_TEAM_DOMAIN": "withered-bread-fc59.cloudflareaccess.com", "ACCESS_AUD": "9b29ddb72fefd829b942ac0edf4b27bd7aacfac4c921657ad1b36864b6951a5b" }
+}

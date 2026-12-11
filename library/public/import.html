@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sammlung – Import</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main class="page">
+    <h1>Import aus der alten App</h1>
+    <p>Wähle eine Datei aus dem „JSON Export“. Vorhandene Einträge werden <strong>nie</strong> geändert oder gelöscht.</p>
+    <input type="file" id="file" accept=".json,application/json">
+    <button type="button" id="start" disabled>Import starten</button>
+    <p id="progress" role="status"></p>
+    <div id="report"></div>
+    <p><a href="/">Zum Scanner</a></p>
+  </main>
+  <script type="module" src="import.js"></script>
+</body>
+</html>
