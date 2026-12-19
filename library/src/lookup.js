@@ -2,6 +2,7 @@ import { HttpError } from './http.js';
 import { ask, clean } from './fetching.js';
 import { codeKey } from './codes.js';
 import { fold } from './text.js';
+import { genreOf } from './genre.js';
 
 const LANGUAGES = { ger: 'de', deu: 'de', eng: 'en', fre: 'fr', fra: 'fr', spa: 'es', ita: 'it', jpn: 'ja', chi: 'zh', zho: 'zh' };
 
@@ -33,7 +34,9 @@ function dnbBooks(xml) {
     // A multi-volume work, or a series with a small volume number. Larger ones are only the publisher's numbering ("Rororo 27079").
     const part = title.p && /\d{1,2}/.exec(title.n?.[0] ?? '')?.[0];
     const series = part ? { a: title.a, v: [part] } : all['490']?.find(f => f.a && /^\D*\d{1,2}\D*$/.test(f.v?.[0] ?? ''));
+    const every = (tags, c) => tags.flatMap(tag => all[tag] ?? []).flatMap(f => f[c] ?? []);
     const fields = clean({
+      genre: genreOf(every(['082', '083'], 'a'), every(['655', '650', '653', '689'], 'a')),
       series: series?.a[0],
       volume: series && /\d+/.exec(series.v[0])[0],
       title: [title.a[0], ...(title.n ?? []), ...(title.p ?? [])].map(x => x.replace(/\.$/, '')).join('. '),
@@ -119,7 +122,8 @@ async function openLibrary(isbn) {
   const names = list => (list ?? []).map(x => x.name).join(', ');
   return clean({
     title: book.title, subtitle: book.subtitle, author: names(book.authors), publisher: names(book.publishers),
-    year: /\d{4}/.exec(book.publish_date ?? '')?.[0], pages: book.number_of_pages, cover: book.cover?.large ?? book.cover?.medium,
+    year: /\d{4}/.exec(book.publish_date ?? '')?.[0], pages: book.number_of_pages,
+    genre: genreOf([], (book.subjects ?? []).map(x => x.name)), cover: book.cover?.large ?? book.cover?.medium,
   });
 }
 
@@ -147,6 +151,8 @@ export async function lookup(code) {
   // "Not found" and "could not ask" are different things.
   if (!own && !ol && answers.some(a => a.status === 'rejected')) throw new HttpError(502, 'lookup_failed');
   const { cover = '', ...fields } = { ...ol, ...own };
+  // "Krimi" says more than "Roman".
+  if (['Roman', 'Sachbuch'].includes(own?.genre) && ol?.genre && ol.genre !== 'Comic & Manga') fields.genre = ol.genre;
   // Title and subtitle must come from the same source.
   if (own?.title && !own.subtitle) delete fields.subtitle;
   return { found: Boolean(own || ol), sources: [own && (japanese ? 'openBD' : 'Deutsche Nationalbibliothek'), ol && 'Open Library'].filter(Boolean), fields, cover };

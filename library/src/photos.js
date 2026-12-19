@@ -22,12 +22,12 @@ export async function storePhoto(store, id, bytes) {
   return key;
 }
 
-export async function putPhoto(env, id, version, request, user, sourceUrl = '') {
+export async function putPhoto(env, id, version, request, user) {
   const row = await getRow(env.DB, id);
   if (!row || row.deletedAt) throw new HttpError(404, 'not_found');
   if (row.version !== version) throw new HttpError(409, 'changed_elsewhere');
   const key = await storePhoto(env.PHOTOS, id, await readLimited(request, MAX));
-  return setPhoto(env.DB, id, version, key, sourceUrl, user);
+  return setPhoto(env.DB, id, version, key, '', user, row);
 }
 
 export async function addPhoto(env, id, version, request, user) {
@@ -36,14 +36,30 @@ export async function addPhoto(env, id, version, request, user) {
   if (row.version !== version) throw new HttpError(409, 'changed_elsewhere');
   if (photoKeys(row).length >= MAX_MORE_PHOTOS) throw new HttpError(400, 'too_many_photos');
   const add = await storePhoto(env.PHOTOS, id, await readLimited(request, MAX));
-  return changeMorePhotos(env.DB, id, version, { add }, user);
+  return changeMorePhotos(env.DB, id, version, { add }, user, row);
 }
 
-/** Copies the cover that the book lookup found. */
-export async function putCover(env, id, version, url, user) {
-  let bytes;
-  try { bytes = await oldImageBytes(String(url)); } catch { throw new HttpError(502, 'cover_failed'); }
-  return putPhoto(env, id, version, new Response(bytes), user, String(url));
+/** Covers are only taken from the websites that the online search uses. */
+export function coverAddress(address) {
+  try {
+    const url = new URL(address);
+    return url.protocol === 'https:' && COVER_HOSTS.includes(url.hostname) ? url.href : '';
+  } catch { return ''; }
+}
+
+/** Copies a cover from the web after the entry is saved, so that nobody has to wait for it. */
+export async function copyCover(env, id, address) {
+  const row = await getRow(env.DB, id);
+  if (!row || row.photoKey || row.photoUrl !== address) return;
+  let key = '';
+  try { key = await storePhoto(env.PHOTOS, id, await oldImageBytes(address)); } catch (e) {
+    console.error(e);
+    // Anything else may be a passing fault; then the picture stays linked.
+    if (!e.noPicture) return;
+  }
+  // Only if the picture was not changed meanwhile.
+  await env.DB.prepare("UPDATE items SET photoKey = ?, photoUrl = ? WHERE id = ? AND photoKey = '' AND photoUrl = ?")
+    .bind(key, key && address, id, address).run();
 }
 
 /** The main photo, or one of the further photos. */
@@ -61,11 +77,11 @@ export async function getPhoto(env, id, name) {
 export async function oldImageBytes(image) {
   const m = /^data:image\/[a-z+]+;base64,(.+)$/is.exec(image);
   if (m) return Uint8Array.fromBase64 ? Uint8Array.fromBase64(m[1]) : Uint8Array.from(atob(m[1]), c => c.charCodeAt(0));
-  const url = new URL(image);
-  if (url.protocol !== 'https:' || !COVER_HOSTS.includes(url.hostname)) throw new Error('unknown image source');
+  const url = coverAddress(image);
+  if (!url) throw new Error('unknown image source');
   const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) throw new Error(`cover: ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`cover: ${res.status}`), { noPicture: res.status === 404 });
   const bytes = await readLimited(res, MAX);
-  if (bytes.length < 500) throw new Error('cover is a blank placeholder');
+  if (bytes.length < 500) throw Object.assign(new Error('cover is a blank placeholder'), { noPicture: true });
   return bytes;
 }

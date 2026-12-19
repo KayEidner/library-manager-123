@@ -1,4 +1,5 @@
 import { startExports } from './backup.js';
+import { loanControls } from './loans.js';
 import { $, byName, call, canComplete, compartment, categoryName, completedLabel, details, el, errorText, loanText, optionName, place, startLanguages, startMenu, statusName, t } from './common.js';
 
 const PAGE = 40, NOWHERE = '|none';
@@ -79,6 +80,8 @@ async function route() {
     el('p', {}, el('strong', { textContent: `${t('place_label')} ` }), place(item) || t('no_place')),
     el('p', {}, item.status === 'Verliehen' ? el('span', { className: 'badge', textContent: loanText(item) }) : statusName(item.status)),
     starButtons(item, show), completedButton(item, show),
+    loanControls(item, saved => { if (location.hash.slice(1) === saved.id) show(saved); items = items.map(i => (i.id === saved.id ? saved : i)); loadFacets(); }, e => { console.error(e); say(errorText(e), { bad: true }); }),
+    el('div', { className: 'two' }, el('a', { className: 'button', href: `/?view=scanner&edit=${encodeURIComponent(item.id)}`, textContent: t('btn_edit_from_view') }), el('button', { type: 'button', className: 'danger', textContent: t('btn_delete'), onclick: () => remove(item) })),
     item.photo && el('img', { src: item.photo, alt: '', className: 'big' }), item.photos?.map(src => el('img', { src, alt: '', className: 'big', loading: 'lazy' })),
     details({ ...item, rating: '', completed: '' }).map(([label, value]) => el('div', { className: 'detail-line' }, el('strong', { textContent: `${label}: ` }), value))));
   const known = items.find(i => i.id === id);
@@ -86,6 +89,15 @@ async function route() {
   scrollTo(0, 0);
   try { const fresh = await call('GET', `items/${encodeURIComponent(id)}`); if (mine === opened) show(fresh); }
   catch (e) { if (mine === opened) $('detail').replaceChildren(back, el('p', { textContent: errorText(e) })); }
+}
+
+async function remove(item) {
+  if (!confirm(`${item.title}\n\n${t('alert_confirm_delete')}`)) return;
+  try { await call('DELETE', `items/${item.id}?version=${item.version}`); } catch (e) { return say(errorText(e), { bad: true }); }
+  location.hash = '';
+  say(t('deleted', item.title));
+  loadFacets();
+  search();
 }
 
 /** Five stars to tap; the same star again removes the rating. */
@@ -167,6 +179,8 @@ for (const id of ['room', 'location', 'shelf', 'genre', 'status', 'kind', 'serie
 $('more').onclick = () => search(true);
 $('reset').onclick = () => { $('q').value = category = ''; favourites = false; for (const id of ['room', 'location', 'shelf', 'genre', 'status', 'kind', 'series', 'completed']) $(id).value = ''; renderFilters(); search(); };
 addEventListener('hashchange', route);
+// Back from editing: show the new state.
+addEventListener('pageshow', e => { if (e.persisted) { loadFacets(); search(); route(); } });
 
 await startLanguages(() => { $('q').placeholder = t('phone_placeholder'); renderFilters(); renderDirection(); render(); });
 loadFacets();

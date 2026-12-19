@@ -42,6 +42,7 @@
       <div class="modes">
         <button type="button" id="btnModeView" data-t="mode_view"></button>
         <button type="button" id="btnModeEdit" data-t="mode_edit"></button>
+        <button type="button" id="btnModeShelve" data-t="sh_mode"></button>
       </div>
       <details id="menu">
         <summary aria-label="Menü">☰</summary>
@@ -51,6 +52,7 @@
           <label for="startView" data-t="start_label"></label>
           <select id="startView"><option value="scanner" data-t="start_scanner"></option><option value="phone" data-t="start_phone"></option></select>
           <button type="button" id="btnKeys">🔑 API</button>
+          <a href="/verwalten.html" data-t="m_title"></a>
           <a href="/raeume.html" data-t="rooms_title"></a>
           <button type="button" id="t_btn_json_export"></button>
           <button type="button" id="t_btn_json_import"></button>
@@ -59,7 +61,7 @@
       </details>
     </div>
     <form id="scanForm" class="joined" autocomplete="off">
-      <input type="search" id="quickScan" inputmode="none" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <input type="search" id="quickScan" virtualkeyboardpolicy="manual" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false">
       <button type="button" id="keyboard" aria-label="⌨" aria-pressed="false">⌨️</button>
     </form>
   </header>
@@ -75,12 +77,30 @@
       <button type="button" class="primary wide" id="t_btn_save_settings"></button>
     </section>
 
+    <div id="unsaved" role="alert" hidden></div>
+
     <!-- Look things up: the list -->
     <section id="listScreen">
       <input type="search" id="search" enterkeyhint="search" autocomplete="off">
       <div class="head"><h2 id="inventory"><span id="count">0</span> <span data-t="text_objects"></span></h2><button type="button" id="showAll" hidden></button></div>
       <ul id="itemList"></ul>
       <button type="button" class="wide" id="loadMore" data-t="load_more" hidden></button>
+    </section>
+
+    <!-- Putting things on the shelf -->
+    <section id="shelveScreen" hidden>
+      <div class="chips wrap" id="shelveTabs"><button type="button" id="tabShelve" data-t="sh_mode"></button><button type="button" id="tabInventory" data-t="inv_mode"></button></div>
+      <div id="inventoryPart" hidden>
+        <div class="card shelve-head" id="invHead"><div class="sub" data-t="inv_target"></div><div id="invTarget" class="shelve-target" role="status"></div><div id="invCount"></div></div>
+        <p class="sub" id="invInfo" data-t="inv_info"></p>
+        <div id="invRows"></div>
+        <button type="button" class="plain" id="invReset" data-t="inv_reset"></button>
+      </div>
+      <div id="shelvePart">
+      <div class="card shelve-head" id="shelveHead"><div class="sub" data-t="sh_target"></div><div id="shelveTarget" class="shelve-target" role="status"></div><div id="shelveCount"></div></div>
+      <p class="sub" id="shelveInfo" data-t="sh_info"></p>
+      <ul id="shelveRows"></ul>
+      </div>
     </section>
 
     <!-- One entry -->
@@ -157,7 +177,10 @@
       </div>
 
       <div class="card">
-        <label for="barcode" id="t_label_barcode"></label><input type="search" id="barcode" enterkeyhint="next" autocomplete="off" autocorrect="off">
+        <div class="two">
+          <div><label for="barcode" id="t_label_barcode"></label><input type="search" id="barcode" enterkeyhint="next" autocomplete="off" autocorrect="off"></div>
+          <div><label for="copies" data-label="copies"></label><input type="text" id="copies" inputmode="numeric" maxlength="3" placeholder="1" autocomplete="off"></div>
+        </div>
         <label for="room" id="t_label_room"></label><input type="text" id="room" autocomplete="off" list="rooms"><datalist id="rooms"></datalist>
         <div id="roomHint" class="sub"></div>
         <div class="two">

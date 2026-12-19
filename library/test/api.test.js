@@ -99,7 +99,6 @@ test('smartphone filters', async () => {
   assert.equal((await api('GET', 'items?place=none&genre=Kunst')).data.total, 1);
   assert.ok((await api('GET', 'facets')).data.genre.some(g => g.value === 'Kunst' && g.n === 1));
   assert.equal((await api('GET', 'lookup?code=abc')).data.error, 'not_an_isbn');
-  assert.equal((await api('POST', 'items/f1/cover?version=2', { url: 'https://evil.example.com/a.jpg' })).data.error, 'cover_failed');
 });
 
 test('sorting and favourites', async () => {
@@ -245,4 +244,83 @@ test('rejects bad input', async () => {
   assert.equal((await api('POST', 'items', { id: '../x', title: 'x' })).status, 400);
   assert.equal((await api('POST', 'items', { id: 'x1', title: 'x' }, { origin: 'https://evil.example.com' })).status, 403);
   assert.equal((await fetch(`${base}/`)).headers.get('content-security-policy').includes("default-src 'self'"), true);
+});
+
+test('the same thing is not recorded twice by accident', async () => {
+  const first = { id: 'same1', title: 'Doppelt', externalCode: '9783423620000' };
+  assert.equal((await api('POST', 'items', first)).status, 201);
+  const again = { id: 'same2', title: 'Doppelt', externalCode: '3-423-62000-5' };
+  const refused = await api('POST', 'items', again);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.error, 'already_there');
+  assert.equal(refused.data.other.title, 'Doppelt');
+  assert.equal((await api('POST', 'items', { ...again, allowSame: true })).status, 201, 'boxed sets share one ISBN');
+  await api('POST', 'items', { id: 'same3', title: 'Ohne Nummer', author: 'A' });
+  assert.equal((await api('POST', 'items', { id: 'same4', title: 'ohne nummer', author: 'a' })).data.error, 'already_there');
+  assert.equal((await api('POST', 'items', { id: 'same5', title: 'Ohne Nummer', author: 'B' })).status, 201);
+  assert.equal((await api('PATCH', 'items/same5', { version: 1, externalCode: '9783423620000' })).data.error, 'already_there');
+  assert.equal((await api('PATCH', 'items/same1', { version: 1, notes: 'x' })).status, 200);
+  for (const id of ['same6', 'same7']) assert.equal((await api('POST', 'items', { id, title: 'Engel', category: 'Volkskunst' })).status, 201);
+});
+
+test('number of copies', async () => {
+  assert.equal((await api('POST', 'items', { id: 'copies1', title: 'Zweimal da', copies: '2' })).data.copies, '2');
+  assert.equal((await api('PATCH', 'items/copies1', { version: 1, copies: '1' })).data.copies, '');
+  for (const copies of ['0', '-1', 'zwei']) assert.equal((await api('PATCH', 'items/copies1', { version: 2, copies })).status, 400, copies);
+});
+
+test('a cover from the web does not delay saving', async () => {
+  const ok = await api('POST', 'items', { id: 'cover1', title: 'Mit Cover', cover: 'https://covers.openlibrary.org/b/id/5-L.jpg' });
+  assert.equal(ok.data.photoSource, 'web');
+  const bad = await api('POST', 'items', { id: 'cover2', title: 'Fremdes Cover', cover: 'https://evil.example.com/a.jpg' });
+  assert.equal(bad.status, 201);
+  assert.equal(bad.data.photo, '');
+});
+
+test('changes to many entries, with undo', async () => {
+  const ids = ['b1', 'b2', 'b3'];
+  for (const id of ids) await api('POST', 'items', { id, title: `Masse ${id}`, author: id, genre: id === 'b2' ? 'Sachbuch; Humor' : '', room: 'Boden' });
+  assert.equal((await api('GET', 'items/b2')).data.genre, 'Sachbuch, Humor');
+  const batch = crypto.randomUUID();
+  const send = change => api('POST', 'bulk', { batch, label: 'Test', ids, change });
+  assert.deepEqual((await send({ add: { genre: ['Kochbuch'] }, remove: { genre: ['sachbuch'] } })).data, { changed: 3, same: 0 });
+  assert.equal((await api('GET', 'items/b2')).data.genre, 'Humor, Kochbuch');
+  assert.equal((await api('GET', 'items?genre=Kochbuch')).data.total, 3);
+  assert.equal((await api('GET', 'items?genre=Koch')).data.total, 0, 'whole genres only');
+  assert.equal((await api('GET', 'items?q=kochbuch')).data.total, 3, 'search text follows');
+  assert.deepEqual((await api('GET', 'items?genre=Kochbuch&ids=1')).data.ids, ids);
+  assert.deepEqual((await send({ add: { genre: ['Kochbuch'] } })).data, { changed: 0, same: 3 });
+  // An entry edited since then keeps its state.
+  await api('PATCH', 'items/b3', { version: 2, notes: 'später' });
+  const seen = (await api('GET', 'overview')).data;
+  assert.equal(seen.bulk.find(b => b.id === batch).undoable, 2);
+  assert.ok(seen.genres.some(g => g.genre === 'Humor' && g.category === 'Buch'));
+  assert.deepEqual((await api('POST', 'undo', { batch })).data, { undone: 2, left: 0 });
+  assert.equal((await api('GET', 'items/b2')).data.genre, 'Sachbuch, Humor');
+  assert.equal((await api('GET', 'items/b3')).data.genre, 'Kochbuch');
+  assert.equal((await api('GET', 'items?q=kochbuch')).data.total, 1);
+  assert.equal((await api('GET', 'items/b1/history')).data.length, 2);
+});
+
+test('changes to many entries: places and limits', async () => {
+  await api('PUT', 'places', { code: 'R77', room: 'Dachboden' });
+  const bulk = (ids, change) => api('POST', 'bulk', { batch: crypto.randomUUID(), label: 'x', ids, change });
+  await bulk(['b1'], { set: { location: 'R77', shelf: 'R77F01', room: 'Keller' } });
+  const moved = (await api('GET', 'items/b1')).data;
+  assert.deepEqual([moved.room, moved.location, moved.shelf], ['Dachboden', 'R77', 'R77F01']);
+  for (const change of [{ set: { title: 'x' } }, { set: { status: 'Verliehen' } }, { set: { status: 'x' } }, { add: { title: ['x'] } }]) assert.equal((await bulk(['b1'], change)).status, 400);
+  assert.equal((await bulk(Array(51).fill('b1'), {})).status, 400);
+  const many = Array.from({ length: 50 }, (_, i) => `many${i}`);
+  await Promise.all(many.map(id => api('POST', 'items', { id, title: id, description: 'ä'.repeat(5000) })));
+  assert.equal((await bulk(many, { set: { series: 'Viele' } })).data.changed, 50);
+});
+
+test('what is missing, and the trash', async () => {
+  await api('POST', 'items', { id: 'miss1', title: 'Fehlt etwas' });
+  const { categories } = (await api('GET', 'overview')).data, books = categories.find(c => c.category === 'Buch');
+  for (const what of ['place', 'genre', 'author', 'language', 'photo']) assert.equal((await api('GET', `items?missing=${what}&category=Buch`)).data.total, books[what], what);
+  await api('DELETE', 'items/miss1?version=1');
+  assert.ok((await api('GET', 'items?trash=1')).data.items.some(i => i.id === 'miss1'));
+  await api('POST', 'items/miss1/restore');
+  assert.ok(!(await api('GET', 'items?trash=1')).data.items.some(i => i.id === 'miss1'));
 });

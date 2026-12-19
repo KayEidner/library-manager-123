@@ -20,6 +20,9 @@ function sortAuthor(author) {
   return words.length > 1 ? `${words.at(-1)} ${words.slice(0, -1).join(' ')}` : words[0];
 }
 
+/** "Krimi;  Humor, Krimi" becomes "Krimi, Humor". */
+export const cleanList = s => [...new Map(s.split(/[,;]/).map(x => x.trim()).filter(Boolean).map(x => [x.toLowerCase(), x])).values()].join(', ');
+
 const padded = s => s.replace(/\d+/g, n => n.padStart(5, '0'));
 
 /** Columns calculated from an entry, for searching and sorting. */

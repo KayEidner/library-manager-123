@@ -1,5 +1,5 @@
 import { HttpError } from './http.js';
-import { derived, fold, searchText } from './text.js';
+import { cleanList, derived, fold, searchText } from './text.js';
 import { barcodeKey, codeKey, parseShelf } from './codes.js';
 
 export const FIELDS = ['barcode', 'category', 'externalCode', 'title', 'subtitle', 'author', 'publisher', 'year',
@@ -7,7 +7,7 @@ export const FIELDS = ['barcode', 'category', 'externalCode', 'title', 'subtitle
   'loanedDate', 'condition', 'estimatedValue', 'rating', 'notes', 'date', 'completed',
   'acquiredDate', 'acquiredFrom', 'acquiredPrice', 'series', 'volume', 'platform', 'completeness', 'players', 'ageRating',
   'kind', 'seasons', 'runtime', 'model', 'era', 'finish', 'height', 'limited', 'coneSize',
-  'lighting', 'tiers', 'melody', 'season', 'seasonPlace', 'originalBox', 'certificate', 'damage', 'valueDate', 'room'];
+  'lighting', 'tiers', 'melody', 'season', 'seasonPlace', 'originalBox', 'certificate', 'damage', 'valueDate', 'room', 'copies'];
 export const FLAGS = ['completed', 'originalBox', 'certificate'];
 export const MAX_MORE_PHOTOS = 8;
 const CATEGORIES = ['Buch', 'Spiel', 'Film', 'Volkskunst', 'Sonstiges'];
@@ -15,6 +15,16 @@ const STATUSES = ['Vorhanden', 'Verliehen', 'Wunschliste', 'Aussortiert'];
 const COLUMNS = ['id', ...FIELDS, 'barcodeKey', 'codeKey', 'photoKey', 'photoUrl', 'morePhotos', 'search', 'sortTitle', 'sortAuthor', 'sortPlace', 'sortYear', 'sortSeries', 'version', 'createdAt', 'updatedAt', 'updatedBy'];
 
 export const validId = id => /^[\w-]{1,64}$/.test(id);
+
+/** What can be missing, and for which entries that matters. */
+const HERE = "status NOT IN ('Wunschliste', 'Aussortiert')";
+export const MISSING = {
+  place: `location = '' AND shelf = '' AND placeRoom = '' AND ${HERE}`,
+  genre: "category IN ('Buch', 'Film', 'Spiel') AND genre = ''",
+  author: "category = 'Buch' AND author = ''",
+  language: "category = 'Buch' AND language = ''",
+  photo: "photoKey = '' AND photoUrl = ''",
+};
 
 /** What the app sees. */
 export function present(row) {
@@ -29,7 +39,8 @@ export function present(row) {
 
 export const photoKeys = row => JSON.parse(row.morePhotos || '[]');
 
-export const getRow = (db, id) => db.prepare('SELECT * FROM shown WHERE id = ?').bind(id).first();
+const selection = (db, id) => db.prepare('SELECT * FROM shown WHERE id = ?').bind(id);
+export const getRow = (db, id) => selection(db, id).first();
 
 async function getLive(db, id) {
   const row = await getRow(db, id);
@@ -37,7 +48,7 @@ async function getLive(db, id) {
   return row;
 }
 
-function cleanFields(input) {
+export function cleanFields(input) {
   const out = {};
   for (const [k, v] of Object.entries(input)) {
     if (!FIELDS.includes(k)) throw new HttpError(400, 'unknown_field', { field: k });
@@ -46,12 +57,15 @@ function cleanFields(input) {
   }
   if ('category' in out && !CATEGORIES.includes(out.category)) throw new HttpError(400, 'invalid_field', { field: 'category' });
   if ('status' in out && !STATUSES.includes(out.status)) throw new HttpError(400, 'invalid_field', { field: 'status' });
+  if (out.copies === '1') out.copies = '';
+  if (out.copies && !/^[1-9]\d{0,2}$/.test(out.copies)) throw new HttpError(400, 'invalid_field', { field: 'copies' });
   for (const f of FLAGS) if (f in out && !['', '1'].includes(out[f])) throw new HttpError(400, 'invalid_field', { field: f });
   return out;
 }
 
-const withKeys = f => ({
+export const withKeys = f => ({
   ...f,
+  ...(f.genre && { genre: cleanList(f.genre) }),
   ...('barcode' in f && { barcodeKey: barcodeKey(f.barcode) }),
   ...('externalCode' in f && { codeKey: codeKey(f.externalCode) }),
 });
@@ -63,29 +77,42 @@ async function checkBarcodeFree(db, fields, id) {
   if (other) throw new HttpError(409, 'barcode_used', { other });
 }
 
-/** Inserts a row unless the id exists. Returns true if it was inserted. */
-export async function insertRow(db, id, fields, extra, user) {
+/** The same code, or without a code the same title, is most likely the same thing. The app asks before it sends allowSame. */
+async function checkNotTwice(db, item, id) {
+  const { results } = item.codeKey
+    ? await db.prepare('SELECT id, title FROM items WHERE codeKey = ? AND id <> ? AND deletedAt IS NULL LIMIT 1').bind(item.codeKey, id).all()
+    : ['Buch', 'Film', 'Spiel'].includes(item.category) && item.title && item.title !== 'Unbenanntes Objekt'
+      ? await db.prepare(`SELECT id, title FROM items WHERE sortTitle = ? AND id <> ? AND deletedAt IS NULL AND category = ?
+          AND author = ? COLLATE NOCASE AND subtitle = ? COLLATE NOCASE AND volume = ? AND platform = ? LIMIT 1`)
+        .bind(derived(item).sortTitle, id, item.category, item.author ?? '', item.subtitle ?? '', item.volume ?? '', item.platform ?? '').all()
+      : { results: [] };
+  if (results.length) throw new HttpError(409, 'already_there', { other: results[0] });
+}
+
+/** Inserts a row unless the id exists. */
+function insertion(db, id, fields, extra, user) {
   const now = new Date().toISOString();
   const row = { photoKey: '', photoUrl: '', morePhotos: '[]', ...Object.fromEntries(FIELDS.map(f => [f, ''])), ...withKeys(fields), ...extra };
   row.barcodeKey ??= ''; row.codeKey ??= '';
   Object.assign(row, { id, ...derived(row), version: 1, createdAt: now, updatedAt: now, updatedBy: user });
-  const res = await db.prepare(`INSERT INTO items (${COLUMNS}) VALUES (${COLUMNS.map(() => '?')}) ON CONFLICT(id) DO NOTHING`)
-    .bind(...COLUMNS.map(c => row[c])).run();
-  return res.meta.changes > 0;
+  return db.prepare(`INSERT INTO items (${COLUMNS}) VALUES (${COLUMNS.map(() => '?')}) ON CONFLICT(id) DO NOTHING`).bind(...COLUMNS.map(c => row[c]));
 }
+/** Returns true if the row was inserted. */
+export const insertRow = async (...args) => (await insertion(...args).run()).meta.changes > 0;
 
 /** Saves the old state to the history and applies the change, only if nobody else changed the entry meanwhile. */
 async function change(db, row, set, user) {
   const now = new Date().toISOString();
   const cols = { ...set, ...derived({ ...row, ...set }), updatedAt: now, updatedBy: user };
   const names = Object.keys(cols);
-  const [, res] = await db.batch([
+  // One trip to the database for everything, including the new state.
+  const [, res, { results: [fresh] }] = await db.batch([
     db.prepare('INSERT INTO history (itemId, version, data, changedAt, changedBy) SELECT id, version, ?, ?, ? FROM items WHERE id = ? AND version = ?')
       .bind(JSON.stringify(row), now, user, row.id, row.version),
     db.prepare(`UPDATE items SET ${names.map(n => `${n} = ?`)}, version = version + 1 WHERE id = ? AND version = ?`)
       .bind(...names.map(n => cols[n]), row.id, row.version),
+    selection(db, row.id),
   ]);
-  const fresh = await getRow(db, row.id);
   if (!res.meta.changes) throw new HttpError(409, 'changed_elsewhere', { item: present(fresh) });
   return present(fresh);
 }
@@ -95,32 +122,30 @@ function checkVersion(row, version) {
   if (row.version !== version) throw new HttpError(409, 'changed_elsewhere', { item: present(row) });
 }
 
-export async function createItem(db, body, user) {
-  const { id, ...input } = body;
+/** cover: web address of a picture; it is shown from there until the copy is stored. */
+export async function createItem(db, { id, allowSame, ...input }, user, cover = '') {
   if (typeof id !== 'string' || !validId(id)) throw new HttpError(400, 'invalid_id');
   const fields = withKeys(cleanFields({ category: 'Buch', status: 'Vorhanden', condition: 'Sehr gut / Wie neu',
     date: new Date().toISOString().slice(0, 10), ...input }));
   if (!fields.title && !fields.barcode && !fields.externalCode) throw new HttpError(400, 'empty_item');
   // The device picks the id, so repeating a request after a lost connection cannot create a second entry.
-  const existing = await getRow(db, id);
+  const [existing] = await Promise.all([getRow(db, id), checkBarcodeFree(db, fields, id), !allowSame && checkNotTwice(db, fields, id)]);
   if (existing) {
     if (!existing.deletedAt && Object.keys(cleanFields(input)).every(k => existing[k] === fields[k])) return present(existing);
     throw new HttpError(409, 'id_used');
   }
-  await checkBarcodeFree(db, fields, id);
-  await insertRow(db, id, fields, {}, user);
-  return present(await getRow(db, id));
+  const [, { results: [made] }] = await db.batch([insertion(db, id, fields, { photoUrl: cover }, user), selection(db, id)]);
+  return present(made);
 }
 
-export async function updateItem(db, id, body, user) {
-  const { version, ...input } = body;
+export async function updateItem(db, id, { version, allowSame, ...input }, user, cover = '') {
   const row = await getLive(db, id);
   checkVersion(row, version);
   const fields = withKeys(cleanFields(input));
   for (const k of Object.keys(fields)) if (fields[k] === row[k]) delete fields[k];
-  if (!Object.keys(fields).length) return present(row);
-  await checkBarcodeFree(db, fields, id);
-  return change(db, row, fields, user);
+  if (!Object.keys(fields).length && !cover) return present(row);
+  await Promise.all([checkBarcodeFree(db, fields, id), fields.codeKey && !allowSame && checkNotTwice(db, fields, id)]);
+  return change(db, row, { ...fields, ...(cover && { photoKey: '', photoUrl: cover }) }, user);
 }
 
 export async function deleteItem(db, id, version, user) {
@@ -137,16 +162,16 @@ export async function restoreItem(db, id, user) {
   return change(db, row, { deletedAt: null }, user);
 }
 
-/** photoUrl: where it came from, if it is from the web. Both empty: no photo. */
-export async function setPhoto(db, id, version, photoKey, photoUrl, user) {
-  const row = await getLive(db, id);
+/** photoUrl: where it came from, if it is from the web. Both empty: no photo. known: the row, if it was just read. */
+export async function setPhoto(db, id, version, photoKey, photoUrl, user, known) {
+  const row = known ?? await getLive(db, id);
   checkVersion(row, version);
   return change(db, row, { photoKey, photoUrl }, user);
 }
 
 /** Adds or removes one of the further photos. The stored picture itself is kept for the history. */
-export async function changeMorePhotos(db, id, version, { add, remove }, user) {
-  const row = await getLive(db, id);
+export async function changeMorePhotos(db, id, version, { add, remove }, user, known) {
+  const row = known ?? await getLive(db, id);
   checkVersion(row, version);
   const keys = photoKeys(row).filter(k => k !== `${id}/${remove}`);
   if (add) keys.push(add);
@@ -180,7 +205,12 @@ export async function facets(db) {
   const names = ['category', 'status', 'genre', 'location', 'shelf', 'rating', 'kind', 'series'];
   const places = db.prepare('SELECT placeRoom AS room, location, shelf, COUNT(*) AS n FROM shown WHERE deletedAt IS NULL GROUP BY 1, 2, 3');
   const res = await db.batch([places, ...names.map(f => db.prepare(`SELECT ${f} AS value, COUNT(*) AS n FROM items WHERE deletedAt IS NULL GROUP BY ${f} ORDER BY ${f} COLLATE NOCASE`))]);
-  return { places: res[0].results, ...Object.fromEntries(names.map((f, i) => [f, res[i + 1].results])) };
+  const all = Object.fromEntries(names.map((f, i) => [f, res[i + 1].results]));
+  // An entry can have several genres.
+  const genres = new Map();
+  for (const r of all.genre) for (const g of cleanList(r.value).split(', ')) genres.set(g, (genres.get(g) ?? 0) + r.n);
+  all.genre = [...genres].map(([value, n]) => ({ value, n })).sort((a, b) => a.value.localeCompare(b.value, 'de'));
+  return { places: res[0].results, ...all };
 }
 
 function shorten(word) {
@@ -194,7 +224,7 @@ function shorten(word) {
 }
 
 export async function listItems(db, params) {
-  const where = ['deletedAt IS NULL'], args = [];
+  const where = [params.get('trash') === '1' ? 'deletedAt IS NOT NULL' : 'deletedAt IS NULL'], args = [];
   const q = fold(params.get('q') || '').trim().slice(0, 100);
   const rooms = q ? (await db.prepare('SELECT DISTINCT room FROM places').all()).results.map(r => r.room) : [];
   for (const word of q.split(/\s+/).filter(Boolean).slice(0, 8)) {
@@ -210,12 +240,16 @@ export async function listItems(db, params) {
   if (params.get('completed') === '1') where.push("category IN ('Buch', 'Spiel', 'Film') AND completed = '1'");
   if (params.get('completed') === '0') where.push("category IN ('Buch', 'Spiel', 'Film') AND completed = ''");
   if (params.get('place') === 'none') where.push("location = '' AND shelf = '' AND placeRoom = ''");
+  if (Object.hasOwn(MISSING, params.get('missing') ?? '')) where.push(MISSING[params.get('missing')]);
+  if (params.get('genre')) { where.push("instr(', ' || genre || ',', ?) > 0"); args.push(`, ${params.get('genre')},`); }
   if (params.get('room')) { where.push('placeRoom = ?'); args.push(params.get('room')); }
-  for (const f of ['category', 'status', 'location', 'shelf', 'genre', 'rating', 'kind', 'series']) {
+  for (const f of ['category', 'status', 'location', 'shelf', 'rating', 'kind', 'series']) {
     if (params.get(f)) { where.push(`${f} = ?`); args.push(params.get(f)); }
   }
   const num = (name, fallback, max) => Math.min(Math.max(parseInt(params.get(name), 10) || fallback, 0), max);
   const sql = `FROM shown WHERE ${where.join(' AND ')}`;
+  // Only the ids, to change everything that was found.
+  if (params.get('ids') === '1') return { ids: (await db.prepare(`SELECT id ${sql} ORDER BY id LIMIT 20000`).bind(...args).all()).results.map(r => r.id) };
   const [count, page] = await db.batch([
     db.prepare(`SELECT COUNT(*) AS n ${sql}`).bind(...args),
     db.prepare(`SELECT * ${sql} ORDER BY ${orderBy(params.get('sort'), params.get('dir'))} LIMIT ? OFFSET ?`)

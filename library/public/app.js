@@ -1,6 +1,9 @@
 // Scanner page: look things up (list, one entry) and add or change entries (form).
 import { startExports } from './backup.js';
 import { $, EXTRA, OPTIONS, byName, call, canComplete, categoryName, completedLabel, details, el, errorText, fieldLabel, loanText, optionName, place, startLanguages, startMenu, startView, statusName, t } from './common.js';
+import { GENRES } from './genres.js';
+import { startShelving } from './shelve.js';
+import { startInventory } from './inventory.js';
 
 // Field name in the database -> id of its input
 const FIELDS = { barcode: 'barcode', category: 'category', externalCode: 'codeField',
@@ -19,19 +22,24 @@ const SUGGESTIONS = {
   author: c => (c === 'Volkskunst' ? ['Wendt & Kühn', 'Müller Kleinkunst', 'KWO', 'Hubrig', 'Christian Ulbricht', 'Richard Glässer', 'Füchtner', 'VERO', 'Dregeno', 'Günter Reichel', 'Björn Köhler', 'Knuth Neuber', 'Blank', 'Steinbach'] : []),
   lighting: () => ['Kerze 14 mm', 'Kerze 17 mm', 'Teelicht', 'E10 34 V 3 W', 'E10 24 V 3 W', 'LED'],
   series: () => seriesNames,
+  genre: c => [...new Set([...GENRES[c] ?? [], ...genreNames])],
 };
 
-let mode = localStorage.getItem('mode') === 'view' ? 'view' : 'edit';
+let mode = ['view', 'shelve'].includes(localStorage.getItem('mode')) ? localStorage.getItem('mode') : 'edit';
 let current = null;       // the entry being edited; null means a new one
 let newId;                // id of the new entry, chosen here so a repeated save cannot create a second one
 let initial = {};         // the form as it was when opened
 let photo = NO_PHOTO;     // kind: none | web | own, changed: not saved yet
 let formTurn = 0, scanTurn = 0, listTurn = 0; // late answers that belong to something older are ignored
 let fromView = false;     // the entry was opened for editing from "view"; go back there afterwards
-let viewed = null, busy = false, looking = false;
+let viewed = null, busy = false, looking = false, waitingScan = null;
+let toShelves = false;    // recorded while putting things on the shelf; go back there afterwards
+let listStale = false;    // something was saved since the list was loaded
+let checkedCode = '';     // a code that is known not to be here yet
+let sameCode = '';        // a code the user wants to use for a second, different thing
 let extras = [];          // further photos: { url, blob (not saved yet), removed }
 let shelfRooms = new Map(), roomIsShelfs = false; // the room of each shelf; is the room in the form the shelf's?
-let photoTarget = 'main', template = false, seriesNames = [];
+let photoTarget = 'main', template = false, seriesNames = [], genreNames = [];
 let list = [], total = 0, listFilter = null, cropper = null, searchTimer, messageTimer;
 
 // ---- Messages ----
@@ -52,6 +60,8 @@ async function run(work) {
   if (busy) return;
   busy = true;
   try { await work(); } catch (e) { fail(e); } finally { busy = false; }
+  // A code scanned during saving is handled now.
+  if (waitingScan) { const again = waitingScan; waitingScan = null; onScan(...again); }
 }
 
 // ---- Form ----
@@ -94,7 +104,8 @@ function opened(item) {
   current = item;
   newId = crypto.randomUUID();
   initial = readForm();
-  fromView = template = false;
+  fromView = template = toShelves = false;
+  sameCode = '';
   filled = {};
   hideHits();
   setPhoto(item?.photo ? { kind: item.photoSource || 'own', url: item.photo } : NO_PHOTO);
@@ -204,12 +215,6 @@ function usePlaces(res) {
   if (!was) initial = readForm();
 }
 
-/** A room typed for a shelf whose room was unknown is remembered for the whole shelf. */
-async function saveRoom() {
-  const code = $('location').value.trim(), room = $('room').value.trim();
-  if (code && room && !shelfRoom()) usePlaces(await call('PUT', 'places', { code, room, onlyNew: true }));
-}
-
 const offerNext = () => { $('saveNext').hidden = !($('category').value === 'Volkskunst' && $('series').value.trim()); };
 
 function updateDynamicFields() {
@@ -243,9 +248,10 @@ function updateDynamicFields() {
 }
 
 const flash = id => { $(id).classList.remove('highlight-card'); void $(id).offsetWidth; $(id).classList.add('highlight-card'); };
-const focusScan = () => $('quickScan').focus({ preventScroll: true });
+let scanField = localStorage.getItem('scanField') === 'codeField' ? 'codeField' : 'quickScan'; // where this device scanned last
+const focusScan = () => $(mode === 'edit' && screen === 'form' ? scanField : 'quickScan').focus({ preventScroll: true });
 
-const SCREENS = { list: 'listScreen', item: 'viewItemCard', form: 'mainFormCard' };
+const SCREENS = { list: 'listScreen', item: 'viewItemCard', form: 'mainFormCard', shelve: 'shelveScreen' };
 let screen = '';
 function showScreen(name) {
   if (screen !== name) scrollTo(0, 0);
@@ -255,50 +261,174 @@ function showScreen(name) {
   for (const [key, id] of Object.entries(SCREENS)) $(id).hidden = key !== name;
 }
 
+const scanHint = () => t({ view: 'placeholder_quickscan_view', edit: 'placeholder_quickscan', shelve: 'sh_placeholder' }[mode]);
 function setMode(m) {
   mode = m;
   localStorage.setItem('mode', m);
-  for (const [id, name] of [['btnModeView', 'view'], ['btnModeEdit', 'edit']]) {
+  for (const [id, name] of [['btnModeView', 'view'], ['btnModeEdit', 'edit'], ['btnModeShelve', 'shelve']]) {
     $(id).classList.toggle('active', m === name);
     $(id).ariaPressed = String(m === name);
   }
-  showScreen(m === 'edit' ? 'form' : 'list');
-  $('quickScan').placeholder = t(m === 'view' ? 'placeholder_quickscan_view' : 'placeholder_quickscan');
+  showScreen({ edit: 'form', view: 'list', shelve: 'shelve' }[m]);
+  if (m === 'shelve') setShelfJob(shelfJob);
+  if (m === 'view' && listStale) loadList();
+  $('quickScan').placeholder = scanHint();
 }
 
 // ---- Saving ----
+/** Everything that is needed to save the form, no matter what the form shows afterwards. */
+const takeJob = () => {
+  const now = readForm(), code = $('location').value.trim();
+  return { now, current, initial, newId, photo, extras: [...extras], filled, sameCode,
+    allowSame: Boolean(sameCode) && sameCode === now.externalCode,
+    // A room typed for a shelf whose room was unknown is remembered for the whole shelf.
+    newRoom: code && now.room && !shelfRoom() ? { code, room: now.room, onlyNew: true } : null };
+};
+const jobName = job => job.now.title || job.now.externalCode || job.now.barcode;
+
+/** Sends a job. What is done is noted in the job, so sending it again after a failure only does the rest. */
+async function send(job) {
+  if (job.newRoom) {
+    usePlaces(await call('PUT', 'places', job.newRoom));
+    job.newRoom = null;
+    job.now.room = '';
+  }
+  // A cover from the web is only named here; the server fetches it afterwards.
+  const cover = job.photo.changed && job.photo.kind === 'web' ? { cover: job.photo.url } : {};
+  // Only fields changed here are sent, so changes made on another device survive.
+  const changed = Object.fromEntries(Object.entries(job.now).filter(([k, v]) => v !== job.initial[k]));
+  try {
+    job.current = job.current ? await call('PATCH', `items/${job.current.id}`, { version: job.current.version, ...changed, ...cover, allowSame: job.allowSame })
+      : await call('POST', 'items', { id: job.newId, ...job.now, title: job.now.title || 'Unbenanntes Objekt', ...cover, allowSame: job.allowSame });
+  } catch (e) {
+    if (e.message !== 'changed_elsewhere' || !e.body.item || !job.current) throw e;
+    const fresh = e.body.item;
+    const both = Object.keys(changed).filter(f => fresh[f] !== job.current[f]).map(f => fieldLabel(f, fresh.category));
+    job.current = fresh;
+    throw Object.assign(e, { text: [t('conflict'), both.length && t('conflict_fields', both.join(', '))].filter(Boolean).join(' ') });
+  }
+  // From here on the entry itself is safe. If a picture fails, sending again only repeats the picture.
+  job.initial = job.now;
+  if (cover.cover) job.photo = { ...job.photo, changed: false };
+  try { await sendPhotos(job); } catch (e) { throw Object.assign(e, { text: t('photo_failed') }); }
+  return job.current;
+}
+
+async function sendPhotos(job) {
+  const path = kind => `items/${job.current.id}/${kind}?version=${job.current.version}`;
+  if (job.photo.changed) {
+    if (job.photo.kind === 'own') job.current = await call('PUT', path('photo'), job.photo.blob);
+    else if (job.current.photo) job.current = await call('DELETE', path('photo'));
+    job.photo = { ...job.photo, changed: false };
+  }
+  for (const x of [...job.extras]) {
+    if (x.removed) {
+      job.current = await call('DELETE', path(`photos/${x.url.split('/').pop()}`));
+      job.extras = job.extras.filter(y => y !== x);
+    } else if (x.blob) {
+      job.current = await call('PUT', path('photos'), x.blob);
+      x.blob = null;
+    }
+  }
+}
+
+/** The suggestions and the list know the saved entry without asking the server for everything again. */
+function learn(item) {
+  if (item.series && !seriesNames.includes(item.series)) seriesNames.push(item.series);
+  for (const g of item.genre.split(', ')) if (g && !genreNames.includes(g)) genreNames.push(g);
+  listStale = true;
+  if (mode === 'view' && screen === 'list') loadList();
+}
+
+// ---- Saving in the background ----
+const pending = new Set(), failed = new Set();
+let sending = Promise.resolve();
+const isPending = ({ id, code }) => [...pending].some(j => (id && (j.current?.id ?? j.newId) === id) || (code && [j.now.externalCode, j.now.barcode].includes(code)));
+
+/** Only if no question is expected: the server asks back when something may already be there. */
+function canWait({ now, current: old, initial: was }) {
+  if (onlyEdit || fromView || toShelves) return false;
+  if (old) return now.externalCode === was.externalCode;
+  return now.externalCode ? [checkedCode, sameCode].includes(now.externalCode) : !['Buch', 'Film', 'Spiel'].includes(now.category);
+}
+
+function sendLater(job) {
+  pending.add(job);
+  failed.delete(job);
+  renderFailed();
+  const note = t('saving_title', jobName(job));
+  say(note);
+  sending = sending.then(() => send(job)).then(item => {
+    pending.delete(job);
+    learn(item);
+    if ($('message').textContent === note) say(t('saved_title', jobName(job)));
+  }, e => {
+    console.error(e);
+    pending.delete(job);
+    job.error = e.text ?? errorText(e);
+    job.asks = e.message === 'already_there'; // has to be opened, so that the question can be asked
+    failed.add(job);
+    if ($('message').textContent === note) hush();
+    navigator.vibrate?.([80, 60, 80]);
+    renderFailed();
+  });
+}
+
+/** What could not be saved stays visible until it is saved or opened. */
+function renderFailed() {
+  $('unsaved').hidden = !failed.size;
+  $('unsaved').replaceChildren(...[...failed].map(job => el('div', {}, el('div', { textContent: t('save_failed', jobName(job), job.error) }),
+    el('div', { className: 'two' }, !job.asks && el('button', { type: 'button', textContent: t('sh_retry'), onclick: () => sendLater(job) }), el('button', { type: 'button', textContent: t('open_entry'), onclick: () => reopen(job) })))));
+}
+function reopen(job) {
+  if (mode === 'edit' && !mayLeave()) return;
+  failed.delete(job);
+  renderFailed();
+  setMode('edit');
+  fillForm(job.now);
+  opened(job.current);
+  ({ initial, newId, filled, sameCode } = job);
+  checkedCode = job.asks ? '' : job.now.externalCode;
+  const shown = x => (x.blob ? { ...x, url: URL.createObjectURL(x.blob) } : x);
+  setPhoto(shown(job.photo));
+  extras = job.extras.map(shown);
+  renderExtras();
+  updateButtons();
+  scrollTo(0, 0);
+}
+
 async function save({ next = false } = {}) {
   tidyPlace();
-  let now = readForm();
-  if (!now.title && !now.barcode && !now.externalCode) return say(t('alert_fill_fields'), { bad: true });
+  const job = takeJob();
+  if (!jobName(job)) return say(t('alert_fill_fields'), { bad: true });
+  if (!busy && canWait(job)) {
+    if (next) startNext(job.now); else clearForm();
+    sendLater(job);
+    scrollTo(0, 0);
+    return focusScan();
+  }
   await run(async () => {
     $('saveBtn').disabled = $('saveNext').disabled = true;
     try {
-      await saveRoom();
-      now = readForm();
       let saved;
       try {
-        // Only fields changed here are sent, so changes made on another device survive.
-        saved = current ? await call('PATCH', `items/${current.id}`, { version: current.version, ...changes() })
-          : await call('POST', 'items', { id: newId, ...now, title: now.title || 'Unbenanntes Objekt' });
+        saved = await send(job).catch(e => {
+          if (e.message !== 'already_there' || !confirm(t('already_there_confirm', e.body.other.title))) throw e;
+          job.allowSame = true;
+          return send(job);
+        });
       } catch (e) {
-        if (e.message !== 'changed_elsewhere' || !e.body.item || !current) throw e;
-        const fresh = e.body.item;
-        const both = Object.keys(changes()).filter(f => fresh[f] !== current[f]).map(f => fieldLabel(f, fresh.category));
-        current = fresh;
-        return say([t('conflict'), both.length && t('conflict_fields', both.join(', '))].filter(Boolean).join(' '), { bad: true });
-      }
-      // From here on the entry itself is safe. If the picture fails, saving again only repeats the picture.
-      current = saved; initial = now;
-      try { saved = await savePhotos(saved); } catch (e) {
-        console.error(e);
+        ({ current, initial, photo, extras } = job);
         updateButtons();
-        return say(t('photo_failed'), { bad: true });
+        if (!e.text) throw e;
+        console.error(e);
+        return say(e.text, { bad: true });
       }
+      if (onlyEdit && !next) { clearForm(); return leave(); }
+      learn(saved);
+      if (toShelves && !next) { clearForm(); backToShelves(saved); return say(t('saved')); }
       const back = fromView && !next;
       if (next) startNext(saved); else clearForm();
-      loadList();
-      loadSeries();
       if (back) { setMode('view'); showView(saved); }
       say(t('saved'));
       scrollTo(0, 0);
@@ -307,34 +437,10 @@ async function save({ next = false } = {}) {
   });
 }
 
-function savePhoto(item) {
-  if (!photo.changed) return item;
-  const path = kind => `items/${item.id}/${kind}?version=${item.version}`;
-  if (photo.kind === 'own') return call('PUT', path('photo'), photo.blob);
-  if (photo.kind === 'web') return call('POST', path('cover'), { url: photo.url });
-  return item.photo ? call('DELETE', path('photo')) : item;
-}
-
-/** Saves the pictures one by one. After a failure, saving again continues where it stopped. */
-async function savePhotos(item) {
-  current = await savePhoto(item);
-  photo = { ...photo, changed: false };
-  for (const x of [...extras]) {
-    if (x.removed) {
-      current = await call('DELETE', `items/${item.id}/photos/${x.url.split('/').pop()}?version=${current.version}`);
-      extras = extras.filter(y => y !== x);
-    } else if (x.blob) {
-      current = await call('PUT', `items/${item.id}/photos?version=${current.version}`, x.blob);
-      x.blob = null;
-    }
-  }
-  return current;
-}
-
 /** A new entry for the next figure of a series: everything is copied except what belongs to the single figure. */
 function startNext(item) {
   setMode('edit');
-  const own = ['barcode', 'externalCode', 'title', 'volume', 'model', 'limited', 'damage', 'notes', 'rating', 'loanedTo', 'loanedDate'];
+  const own = ['copies', 'barcode', 'externalCode', 'title', 'volume', 'model', 'limited', 'damage', 'notes', 'rating', 'loanedTo', 'loanedDate'];
   fillForm({ ...item, ...Object.fromEntries(own.map(f => [f, ''])), status: item.status === 'Verliehen' ? 'Vorhanden' : item.status });
   opened(null);
   template = true;
@@ -343,7 +449,7 @@ function startNext(item) {
 }
 
 function loadSeries() {
-  call('GET', 'facets').then(f => { seriesNames = f.series.map(s => s.value).filter(Boolean); suggest($('category').value); }, e => console.error(e));
+  call('GET', 'facets').then(f => { seriesNames = f.series.map(s => s.value).filter(Boolean); genreNames = f.genre.map(g => g.value).filter(Boolean); suggest($('category').value); }, e => console.error(e));
 }
 
 function deleteItem(item) {
@@ -485,7 +591,7 @@ function lookup({ picture = false, scanned = false } = {}) {
       return say(t($('category').value === 'Buch' ? 'enter_title' : 'lookup_none'), { bad: true });
     }
     fillFound(res.fields, res.cover);
-    say(t('lookup_ok', res.sources.join(', ')));
+    say([t('lookup_ok', res.sources.join(', ')), filled.genre && t('m_lookup_genre', $('genre').value)].filter(Boolean).join(' · '));
   });
 }
 
@@ -549,36 +655,169 @@ $('scanForm').onsubmit = e => {
   $('quickScan').value = '';
   if (value) onScan(value);
 };
-// Some scanners send Tab instead of Enter.
-$('quickScan').onkeydown = e => { if (e.key === 'Tab' && !e.shiftKey && e.target.value.trim()) { e.preventDefault(); $('scanForm').requestSubmit(); } };
-$('keyboard').onclick = () => {
-  const on = $('quickScan').inputMode === 'none';
-  $('quickScan').inputMode = on ? 'search' : 'none';
-  $('keyboard').ariaPressed = String(on);
-  $('quickScan').blur(); focusScan();
-};
 
-async function onScan(value) {
-  if (busy) return say(t('busy'), { bad: true });
-  const mine = ++scanTurn;
-  hush();
-  let res;
-  try { res = await call('GET', `scan?code=${encodeURIComponent(value)}`); } catch (e) { if (mine === scanTurn) fail(e); return; }
-  if (mine !== scanTurn || busy) return;
-  if (res.kind === 'shelf') return onShelf(res.target);
-  if (res.items.length > 1) { if (mode === 'edit' && !mayLeave()) return; clearForm(); say(t('multiple', res.items.length)); ++listTurn; list = res.items; total = list.length; listFilter = { codes: value }; renderList(); setMode('view'); return; }
-  if (res.items.length === 1) return onFound(res.items[0]);
-  if (/\p{L}{3}/u.test(value) && !/\d/.test(value)) { if (mode === 'edit' && !mayLeave()) return; clearForm(); return showList({ q: value }); }
-  if (mode === 'view') return say(t('not_found_code', value), { bad: true, button: t('btn_capture_now'), action: () => { setMode('edit'); onNewCode(value, res.isProductCode); } });
-  onNewCode(value, res.isProductCode);
+/* A scanner either types like a very fast keyboard or puts the whole code into the field at once.
+   Some end with Enter or Tab, some with nothing. Both is recognised in every text field:
+   the code is taken out of the field again and handled as a scan. */
+const TYPING = /^(text|search|number|email|tel|url)$/;
+const typing = n => n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && TYPING.test(n.type));
+const PRODUCT = /^(\d{8}|\d{12,13})$/;
+const SCAN_GAP = 60;    // ms between two characters; people are slower
+const SCAN_END = 250;   // ms without a further character: the code is complete
+let burst = null, burstTimer;  // the characters that arrived quickly one after the other, and the field before them
+
+const newBurst = (input, whole) => ({ input, steps: 0, at: performance.now(), before: whole ? '' : input.value,
+  start: whole ? 0 : input.selectionStart ?? 0, tail: whole ? 0 : input.value.length - (input.selectionEnd ?? input.value.length) });
+const goesOn = input => burst?.input === input && performance.now() - burst.at <= SCAN_GAP;
+
+function scannedCode() {
+  const { input, start, tail, steps } = burst;
+  const code = input.value.slice(start, input.value.length - tail).trim();
+  // Scanning into the field for the inventory number means exactly that field.
+  if (!/\d/.test(code) || input.id === 'barcode') return '';
+  if (steps >= 6 && code.length >= 6) return code;
+  const atOnce = steps <= 2 && code.length >= 3;
+  return atOnce && (['quickScan', 'codeField'].includes(input.id) || PRODUCT.test(code)) ? code : '';
 }
 
-function onFound(item) {
+function takeScan() {
+  clearTimeout(burstTimer);
+  const code = burst && scannedCode();
+  if (!code) return false;
+  const { input, before } = burst;
+  burst = null;
+  const into = input.id === 'codeField';
+  input.value = input.id === 'quickScan' ? '' : before;
+  if (into || input.id === 'quickScan') { scanField = input.id; localStorage.setItem('scanField', scanField); }
+  if (into) input.blur(); // the on-screen keyboard would hide the result
+  else focusScan();
+  onScan(code, into);
+  return true;
+}
+
+addEventListener('beforeinput', e => { if (typing(e.target) && !goesOn(e.target)) burst = newBurst(e.target); }, true);
+// Last of all listeners, so that their time does not count as a pause.
+addEventListener('input', e => {
+  if (!e.isTrusted || !typing(e.target)) return;
+  clearTimeout(burstTimer);
+  if (!goesOn(e.target)) burst = newBurst(e.target, true);
+  burst.steps++;
+  burst.at = performance.now();
+  if (scannedCode()) burstTimer = setTimeout(takeScan, SCAN_END);
+});
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat || !e.key) return;
+  if (typing(e.target)) {
+    if ((e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) && burst?.input === e.target && performance.now() - burst.at <= SCAN_END && takeScan()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    } else if (e.target.id === 'quickScan' && e.key === 'Tab' && !e.shiftKey && e.target.value.trim()) { e.preventDefault(); $('scanForm').requestSubmit(); }
+  } else if (e.key.length === 1 && e.key !== ' ') {
+    // Nothing to type into, for example after a tap on a button: the scan field takes it.
+    e.preventDefault();
+    $('quickScan').focus({ preventScroll: true });
+    $('quickScan').value = e.key;
+    burst = { ...newBurst($('quickScan'), true), steps: 1 };
+  }
+}, true);
+// Back in the app: ready to scan again.
+addEventListener('focus', () => { if (document.activeElement === document.body) focusScan(); });
+
+// The on-screen keyboard stays away from the scan field until it is asked for. (inputmode="none" would also keep out some scanners.)
+$('keyboard').onclick = () => {
+  const on = $('quickScan').getAttribute('virtualkeyboardpolicy') === 'manual';
+  $('quickScan').setAttribute('virtualkeyboardpolicy', on ? 'auto' : 'manual');
+  $('keyboard').ariaPressed = String(on);
+  $('quickScan').blur();
+  $('quickScan').focus({ preventScroll: true });
+  if (on) navigator.virtualKeyboard?.show(); else navigator.virtualKeyboard?.hide();
+};
+
+// ---- Putting things on the shelf ----
+const shelfWork = {
+  say,
+  hush,
+  roomOf: location => shelfRooms.get(location.toUpperCase()) ?? '',
+  capture(code, isProductCode, { location, shelf }) {
+    setMode('edit');
+    clearForm();
+    if (/\p{L}{3}/u.test(code)) $('title').value = code; else onNewCode(code, isProductCode);
+    $('location').value = location;
+    $('shelf').value = shelf;
+    tidyPlace();
+    toShelves = true;
+  },
+};
+const jobs = { shelve: startShelving(shelfWork), inventory: startInventory(shelfWork) };
+let shelfJob = sessionStorage.getItem('shelfJob') === 'inventory' ? 'inventory' : 'shelve';
+function setShelfJob(name) {
+  shelfJob = name;
+  sessionStorage.setItem('shelfJob', name);
+  $('shelvePart').hidden = name !== 'shelve';
+  $('inventoryPart').hidden = name !== 'inventory';
+  $('tabShelve').ariaPressed = String(name === 'shelve');
+  $('tabInventory').ariaPressed = String(name === 'inventory');
+  jobs[name].render();
+}
+$('tabShelve').onclick = () => { setShelfJob('shelve'); focusScan(); };
+$('tabInventory').onclick = () => { setShelfJob('inventory'); focusScan(); };
+function backToShelves(item) {
+  setMode('shelve');
+  if (item) jobs[shelfJob].recorded(item);
+  focusScan();
+}
+
+/** into: scanned into the ISBN field of the form. */
+async function onScan(value, into = false) {
+  if (busy) { waitingScan = [value, into]; return; }
+  if (mode === 'shelve') return jobs[shelfJob].scan(value);
+  const mine = ++scanTurn;
+  hush();
+  // The same thing again while it is still being saved: wait, then it is found.
+  if (isPending({ code: value })) await sending;
+  let res;
+  try { res = await call('GET', `scan?code=${encodeURIComponent(value)}`); } catch (e) { if (mine === scanTurn) fail(e); return; }
+  if (mine !== scanTurn) return;
+  if (busy) { waitingScan = [value, into]; return; }
+  if (res.kind === 'shelf') return onShelf(res.target);
+  if (res.items.length > 1) { if (mode === 'edit' && !mayLeave()) return; clearForm(); say(t('multiple', res.items.length), otherThing(value, res)); ++listTurn; list = res.items; total = list.length; listFilter = { codes: value }; renderList(); setMode('view'); return; }
+  if (res.items.length === 1) return onFound(res.items[0], value, res);
+  if (/\p{L}{3}/u.test(value) && !/\d/.test(value)) { if (mode === 'edit' && !mayLeave()) return; clearForm(); return showList({ q: value }); }
+  if (mode === 'view') return say(t('not_found_code', value), { bad: true, button: t('btn_capture_now'), action: () => { setMode('edit'); onNewCode(value, res.isProductCode); } });
+  onNewCode(value, res.isProductCode, into);
+}
+
+function onFound(item, value, res) {
   if (mode === 'view') return showView(item);
-  if (current?.id === item.id) return flash('mainFormCard');
-  if (!mayLeave()) return;
-  editItem(item);
+  if (current?.id !== item.id) {
+    if (!mayLeave()) return;
+    editItem(item);
+    scrollTo(0, 0);
+  } else flash('mainFormCard');
+  if (res.isProductCode) say(t('already_have', item.title), otherThing(value, res));
+}
+
+/** Some codes stand for several things, such as the ISBN of a boxed set: a button starts a further entry. */
+const otherThing = (code, res) => (res.isProductCode ? { button: t('same_code_new'), action: () => {
+  if (mode === 'edit' && !mayLeave()) return;
+  setMode('edit');
+  clearForm();
+  $('codeField').value = sameCode = code;
   scrollTo(0, 0);
+  updateDynamicFields();
+  $('title').focus({ preventScroll: true });
+} } : {});
+
+/** A code typed by hand: first look whether it is already here, then online. */
+async function codeEntered() {
+  const code = $('codeField').value.trim(), mine = formTurn;
+  if (!code || current || $('title').value.trim() || code === sameCode) return lookup();
+  let res;
+  try { res = await call('GET', `scan?code=${encodeURIComponent(code)}`); } catch (e) { return fail(e); }
+  if (mine !== formTurn || $('codeField').value.trim() !== code) return;
+  if (!res.items.length) { checkedCode = code; return lookup(); }
+  $('codeField').value = ''; // nothing but the code was entered, so nothing is lost
+  onScan(code, true);
 }
 
 function onShelf(target) {
@@ -590,13 +829,13 @@ function onShelf(target) {
 }
 
 /** An unknown code: either it belongs to the entry that is open, or it starts a new one. */
-function onNewCode(value, isProductCode) {
+function onNewCode(value, isProductCode, into = false) {
   const input = $(isProductCode ? 'codeField' : 'barcode');
   if (input.value.trim() === value) return;
   const title = $('title').value.trim();
   const open = current || dirty() || template;
   if (open && !input.value.trim()) {
-    if (title && !confirm(t('adopt_confirm', value, title))) return;
+    if (title && !into && !confirm(t('adopt_confirm', value, title))) return;
     input.value = value;
     say(t('code_adopted', value));
   } else {
@@ -605,6 +844,7 @@ function onNewCode(value, isProductCode) {
     input.value = value;
     say(t('new_code', value));
   }
+  if (isProductCode) checkedCode = value;
   scrollTo(0, 0);
   updateDynamicFields();
   // Folk art has no online database; only a book's ISBN is looked up.
@@ -635,6 +875,7 @@ $('viewImageButton').onclick = () => enlarge($('viewImage').src);
 /** Opens the newest state of an entry. */
 async function open(item, show) {
   const mine = ++scanTurn;
+  if (isPending({ id: item.id })) await sending;
   try { const fresh = await call('GET', `items/${item.id}`); if (mine === scanTurn && !busy) show(fresh); } catch (e) { if (mine === scanTurn) fail(e); }
 }
 const view = item => open(item, showView);
@@ -650,6 +891,7 @@ function showList(filter) {
 
 async function loadList(more = false) {
   const mine = ++listTurn;
+  listStale = false;
   const p = new URLSearchParams({ sort: 'newest', limit: PAGE, offset: more ? list.length : 0 });
   if (listFilter?.codes) { p.set('q', listFilter.codes); p.set('codes', 1); }
   else if (listFilter) for (const [k, v] of Object.entries(listFilter)) p.set(k, v);
@@ -722,10 +964,13 @@ for (const c of chips) c.onclick = () => {
 };
 document.querySelector('.clear-rating').onclick = () => { for (const r of ratings) r.checked = false; };
 $('btnModeView').onclick = () => { if (mode === 'edit') { if (!mayLeave()) return; clearForm(); } listFilter = null; $('search').value = ''; loadList(); setMode('view'); focusScan(); };
-$('btnModeEdit').onclick = () => { if (mode === 'view') clearForm(); setMode('edit'); focusScan(); };
+$('btnModeEdit').onclick = () => { if (mode !== 'edit') clearForm(); setMode('edit'); focusScan(); };
+$('btnModeShelve').onclick = () => { if (mode === 'edit') { if (!mayLeave()) return; clearForm(); } setMode('shelve'); focusScan(); };
 $('t_btn_edit_from_view').onclick = () => viewed && edit(viewed);
 $('newEntry').onclick = () => {
   if (!mayLeave()) return;
+  if (onlyEdit) { clearForm(); return leave(); }
+  if (toShelves) { clearForm(); return backToShelves(); }
   const item = fromView && current;
   clearForm();
   if (item) { setMode('view'); open(item, showView); } else focusScan();
@@ -733,12 +978,12 @@ $('newEntry').onclick = () => {
 $('viewBack').onclick = () => (history.state?.screen === 'item' ? history.back() : setMode('view'));
 $('viewDelete').onclick = () => viewed && deleteItem(viewed);
 $('saveBtn').onclick = () => save();
-$('apiBtn').onclick = () => lookup();
+$('apiBtn').onclick = codeEntered;
 $('titleSearch').onclick = () => mediaSearch();
 $('title').onkeydown = e => { if (e.key === 'Enter' && byTitle() && $('title').value.trim()) { e.preventDefault(); $('title').blur(); mediaSearch(); } };
 // A scan into a field ends with Enter; that must not save anything.
 $('barcode').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('title').focus(); } };
-$('codeField').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('codeField').blur(); lookup(); } };
+$('codeField').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if ($('codeField').value.trim()) { $('codeField').blur(); codeEntered(); } } };
 $('codeField').oninput = () => { $('titleSearch').hidden = !byTitle(); };
 $('search').oninput = () => { listFilter = null; clearTimeout(searchTimer); searchTimer = setTimeout(() => loadList(), 250); };
 $('showAll').onclick = () => { listFilter = null; loadList(); };
@@ -747,13 +992,21 @@ $('keepLocation').checked = localStorage.getItem('keepLocation') !== 'no';
 $('keepLocation').onchange = () => localStorage.setItem('keepLocation', $('keepLocation').checked ? 'yes' : 'no');
 $('choosePhone').onclick = () => { localStorage.setItem('startView', 'phone'); location.replace('/handy.html'); };
 $('chooseScanner').onclick = () => { localStorage.setItem('startView', 'scanner'); location.reload(); };
-addEventListener('beforeunload', e => { if (dirty()) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (dirty() || pending.size || failed.size) e.preventDefault(); });
+
+// "?edit=..." comes from the smartphone or the management page: edit this entry and go back there.
+const onlyEdit = new URLSearchParams(location.search).get('edit');
+function leave() {
+  if (history.length > 1) history.back();
+  else location.replace(`/handy.html#${onlyEdit}`);
+}
 
 // ---- Start ----
 function onLanguage() {
   $('apiBtn').textContent = t('btn_api_search');
   for (const [id, key] of [['barcode', 'placeholder_barcode'], ['codeField', 'placeholder_code'], ['search', 'placeholder_search']]) $(id).placeholder = t(key);
-  $('quickScan').placeholder = t(mode === 'view' ? 'placeholder_quickscan_view' : 'placeholder_quickscan');
+  $('quickScan').placeholder = scanHint();
+  if (mode === 'shelve') setShelfJob(shelfJob);
   updateDynamicFields(); updateButtons(); showPhoto(); renderList();
   if (viewed && screen === 'item') showView(viewed);
 }
@@ -766,5 +1019,12 @@ else {
   await startLanguages(onLanguage);
   $('app').hidden = !device;
   $('deviceChooser').hidden = Boolean(device);
-  if (device) { clearForm(); setMode(mode); loadList(); loadSeries(); call('GET', 'places').then(usePlaces, e => console.error(e)); focusScan(); }
+  if (device && onlyEdit) {
+    document.body.classList.add('only-edit');
+    clearForm();
+    showScreen('form');
+    loadSeries();
+    call('GET', 'places').then(usePlaces, e => console.error(e));
+    try { editItem(await call('GET', `items/${encodeURIComponent(onlyEdit)}`)); } catch (e) { fail(e); }
+  } else if (device) { clearForm(); setMode(mode); loadList(); loadSeries(); call('GET', 'places').then(res => { usePlaces(res); if (mode === 'shelve') setShelfJob(shelfJob); }, e => console.error(e)); focusScan(); }
 }

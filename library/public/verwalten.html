@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101418">
+  <title>Sammlung</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="phone manage">
+  <div id="message" role="status" hidden></div>
+  <main class="page">
+    <div class="head"><h1 data-t="m_title"></h1><a href="/" data-t="back"></a></div>
+    <nav class="chips wrap" id="tabs"></nav>
+
+    <section id="overview" hidden>
+      <h2 data-t="m_todo"></h2><div class="tiles" id="todo"></div>
+      <h2 data-t="m_stock"></h2><div class="tiles" id="stock"></div>
+      <div class="columns">
+        <div class="card"><h2 data-t="m_genres"></h2><div id="genreBars"></div></div>
+        <div class="card"><h2 data-t="rooms_title"></h2><div id="placeBars"></div></div>
+      </div>
+      <div class="card" id="bulkCard" hidden><h2 data-t="m_recent"></h2><div id="bulkList"></div></div>
+    </section>
+
+    <section id="entries" hidden>
+      <div class="filters wide-filters">
+        <input type="search" id="q" enterkeyhint="search" autocomplete="off">
+        <select id="category"></select><select id="missing"></select><select id="genre"></select><select id="room"></select><select id="location"></select><select id="series"></select><select id="status"></select>
+      </div>
+      <div class="found"><label class="check"><input type="checkbox" id="pageAll"> <span id="count" role="status"></span></label><button type="button" id="reset" data-t="reset" hidden></button></div>
+      <div id="rows"></div>
+      <button type="button" id="more" class="wide" data-t="load_more" hidden></button>
+      <form class="bulk-bar" id="bulkBar" hidden>
+        <div class="found"><strong id="chosen"></strong><button type="button" id="chooseAll"></button><button type="button" id="chooseNone" data-t="m_choose_none"></button></div>
+        <div class="bulk-fields"><select id="what"></select><span id="value"></span><button class="primary" data-t="m_preview"></button></div>
+      </form>
+    </section>
+
+    <section id="genres" hidden>
+      <p class="sub" data-t="m_genres_info"></p>
+      <div id="genreRows"></div>
+    </section>
+
+    <section id="suggest" hidden>
+      <p class="sub" data-t="m_suggest_info"></p>
+      <label class="check"><input type="checkbox" id="vague"> <span data-t="m_vague"></span></label>
+      <button type="button" class="primary wide" id="find" data-t="m_find"></button>
+      <progress id="progress" hidden></progress>
+      <div id="groups"></div>
+      <div class="bulk-bar" id="takeBar" hidden><button type="button" class="primary wide" id="take"></button></div>
+    </section>
+
+    <section id="volumes" hidden><p class="sub" data-t="se_info"></p><label class="check"><input type="checkbox" id="onlyGaps"> <span data-t="se_only_gaps"></span></label><div id="seriesRows"></div></section>
+
+    <section id="loans" hidden><div id="loanRows"></div></section>
+
+    <section id="trash" hidden><p class="sub" data-t="m_trash_info"></p><div id="trashRows"></div><button type="button" id="trashMore" class="wide" data-t="load_more" hidden></button></section>
+
+    <dialog id="preview"><h2 id="previewTitle"></h2><div id="previewRows"></div><div class="two"><button type="button" id="previewNo" data-t="cancel"></button><button type="button" id="previewYes" class="primary" data-t="m_apply"></button></div></dialog>
+    <select id="langSelect" aria-label="Language" hidden></select>
+  </main>
+  <script type="module" src="verwalten.js"></script>
+</body>
+</html>

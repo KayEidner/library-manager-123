@@ -61,7 +61,7 @@ export const statusName = word(STATUS, 'stat_');
 export const conditionName = word(CONDITION, 'cond_');
 
 // Fields that were added to those of the old app.
-export const EXTRA = ['platform', 'kind', 'series', 'volume', 'model', 'era', 'finish', 'height', 'limited', 'coneSize', 'lighting', 'tiers', 'melody',
+export const EXTRA = ['copies', 'platform', 'kind', 'series', 'volume', 'model', 'era', 'finish', 'height', 'limited', 'coneSize', 'lighting', 'tiers', 'melody',
   'completeness', 'players', 'ageRating', 'seasons', 'runtime', 'season', 'seasonPlace', 'originalBox', 'certificate', 'damage',
   'acquiredFrom', 'acquiredDate', 'acquiredPrice', 'valueDate'];
 /** Fixed choices: stored in German, shown in the chosen language. */
@@ -112,7 +112,7 @@ export function details(item) {
 }
 export const loanText = i => `${t('stat_loaned')}${i.loanedTo ? `: ${i.loanedTo}` : ''}${i.loanedDate ? ` (${t('since')} ${localDate(i.loanedDate)})` : ''}`;
 
-export const errorText = e => (e.message === 'barcode_used' ? t('barcode_used', e.body.other.title) : has(e.message) ? t(e.message) : t('error', e.message));
+export const errorText = e => (['barcode_used', 'already_there'].includes(e.message) ? t(e.message, e.body.other.title) : has(e.message) ? t(e.message) : t('error', e.message));
 
 // ---- What this device starts with ----
 /** "scanner", "phone", or "" if the user has to be asked once. */
